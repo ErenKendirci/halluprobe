@@ -1,0 +1,115 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{times}
+\usepackage{enumitem}
+\usepackage{booktabs}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{titlesec}
+\setlist{nosep,leftmargin=1.4em}
+\titlespacing*{\section}{0pt}{8pt}{4pt}
+\titlespacing*{\subsection}{0pt}{6pt}{3pt}
+\hypersetup{colorlinks=true,linkcolor=blue,urlcolor=blue,citecolor=blue}
+\setlength{\parskip}{4pt}
+\setlength{\parindent}{0pt}
+
+\title{\vspace{-2.5em}\textbf{CS 455 --- Project Proposal (v2, revised after feedback)}\\
+\large Large Language Models --- Spring 2025/2026}
+\date{}
+
+\begin{document}
+\maketitle
+\vspace{-3em}
+
+\section*{Section 1 --- Group Members}
+Mehmet Eren Kendirci, 32219\\
+Ali Durmu\c{s} Abay, 32173
+
+\section*{Section 2 --- Track}
+Our track: \textbf{CS 455 Project}
+
+\section*{Section 3 --- Project Proposal}
+
+\subsection*{3.1 Project Title}
+Detecting LLM Hallucinations via Hidden State Probing: Does Prompt Engineering Modulate the Internal Signal?
+
+\subsection*{3.2 Project Category}
+(C) Evaluation / Analysis --- with elements of (E) Research-oriented, as the project investigates an unexplored interaction between prompt engineering and internal-representation probing for hallucination detection.
+
+\subsection*{3.3 Problem Definition}
+Large language models frequently generate fluent yet factually incorrect outputs---a phenomenon commonly called hallucination. Detecting hallucinations from output text alone is expensive or requires multiple model runs (SelfCheckGPT-style sampling). A lighter-weight alternative is to probe the model's own internal representations: recent work shows that a transformer's intermediate hidden states already encode factuality-related signals before the final token is decoded. This project investigates two interrelated questions: (1) Can simple linear and non-linear probes trained on hidden states reliably distinguish hallucinated from correct answers in an open-domain QA setting? (2) Does the choice of prompting strategy (zero-shot, chain-of-thought, factuality-aware system prompt) modulate the separability of these internal signals, and if so, at which layer and token position? The system takes as input a factual question, generates an answer with a specified prompting strategy, extracts hidden-state vectors at designated layers and token positions, and outputs a binary hallucination prediction. Success is measured by AUROC of the probing classifier.
+
+\subsection*{3.4 Motivation}
+Hallucination detection is one of the most practically critical open problems in deploying LLMs reliably in high-stakes domains such as medicine, law, and education. Internal-representation probing offers a single-pass, model-agnostic detection signal that incurs no additional generation cost. Existing probing studies treat the prompting strategy as fixed; the interaction between prompt engineering and hidden-state separability is largely unexplored. Understanding this interaction could guide practitioners toward prompting styles that surface the model's internal truthfulness signal more strongly, directly improving reliability at inference time. A practitioner deploying an LLM could, for instance, choose the prompt template that maximises the detectability of hallucinations via a cheap linear probe, without any retrieval infrastructure.
+
+\subsection*{3.5 Approach}
+\textbf{Hallucination definition.} We adopt a factual QA framing: a model response is labelled \emph{hallucinated} if it fails exact-match against the gold answer after normalisation (lower-case, strip punctuation and articles), and \emph{correct} otherwise. This gives a clear, reproducible binary label without additional human annotation.
+
+\textbf{Model.} We use Mistral-7B-v0.1 accessed via HuggingFace Transformers. Llama-3.2-3B serves as a fallback if GPU quota is insufficient. Closed-API models are excluded because they do not expose internal activations.
+
+\textbf{Hidden-state extraction.} Following findings in Orgad et al.~[3] and ablation studies in Kossen et al.~[2], we extract representations along two axes: (i) \emph{Layer sweep}---early (layers 1--8), middle (layers 16--20), and late (layers 28--32) for a 32-layer model, to identify which depth carries the strongest hallucination signal; (ii) \emph{Token positions}---(a) last prompt token, (b) last generated token (as used by SAPLMA), and (c) mean-pool over all generated tokens. Each (layer, position) pair yields one feature vector per example, forming a systematic ablation matrix.
+
+\textbf{Probing classifiers.} All probes are trained on an 80/10/10 train/validation/test split with class-weight balancing: Logistic Regression (primary linear probe), Linear SVM (max-margin boundary), and an MLP, following the SAPLMA architecture.
+
+\textbf{Prompt engineering comparison.} Three prompting strategies are compared, keeping the model and dataset fixed: (1) Zero-shot plain; (2) Chain-of-Thought (CoT); (3) Factuality-aware system prompt instructing the model to answer only what it is certain of and to say ``I don't know'' when uncertain. For each strategy we extract hidden states independently, train fresh probes, and compare AUROC to quantify whether prompting shifts the internal hallucination signal.
+
+\subsection*{3.6 Data}
+\textbf{Primary --- HaluEval-QA [4].} 10\,000 QA samples; we use a stratified 3\,000-sample subset (1\,500 hallucinated / 1\,500 correct). Each sample contains a question, a gold answer, and a GPT-3.5-generated hallucinated answer. Binary labels are pre-assigned, making results reproducible from a single seed.
+
+\textbf{\textcolor{blue}{Dataset limitations and generalisation risk (added per feedback).}} HaluEval-QA carries biases we explicitly acknowledge and account for. Its hallucinated answers are \emph{GPT-3.5-generated}, so a probe trained on them may learn artefacts of GPT-3.5's failure style rather than a model-agnostic truthfulness signal; because we extract \emph{Mistral's} hidden states while it processes these answers, this is partly mitigated but not eliminated. The QA items skew toward Wikipedia-style factoid knowledge, under-representing reasoning-heavy or temporally-sensitive questions, so reported AUROC may overstate performance on broader open-domain use. Exact-match labelling can also mislabel semantically-correct paraphrases as hallucinations. We address these three risks respectively by (i) reporting cross-dataset (TriviaQA) generalisation rather than in-distribution numbers alone, (ii) noting the factoid skew as a scope limitation in the report, and (iii) the token-F1 cleaning filter described in 3.9.
+
+\textbf{Out-of-distribution validation --- TriviaQA [5].} We run the model on TriviaQA (split \texttt{rc.wikipedia}), label responses by exact-match, and probe using classifiers trained on HaluEval. This cross-dataset check tests generalisation, a known weakness of probing methods~[3]. No private or institutional data is involved; no web scraping is required.
+
+\subsection*{3.7 Evaluation Plan}
+\textbf{Primary metrics} (following [2, 3]): AUROC (primary, threshold-free); macro and per-class F1; Precision / Recall; Accuracy.
+
+\textbf{\textcolor{blue}{Interpreting AUROC in practice (added per feedback).}} We adopt the following operational reading, consistent with the diagnostic-classifier convention. AUROC $\leq 0.60$: signal not practically useful (near baseline). $0.60$--$0.70$: weak but present. $0.70$--$0.80$: a usable cheap pre-filter, suitable for flagging answers for a more expensive second check. $0.80$--$0.90$: strong; competitive with sampling-based detectors at a fraction of the cost. $>0.90$: would rival dedicated detection methods. Our success criterion for the \emph{core} claim is a linear probe reaching AUROC $\geq 0.75$ on the in-distribution test split, meaningfully above all output-space baselines (3.7); for the \emph{prompting} claim, a difference in AUROC across strategies that exceeds the bootstrap 95\% confidence interval, i.e. a statistically distinguishable shift rather than noise.
+
+\textbf{Baselines:} (1) Majority-class; (2) Random (AUROC $=0.50$); (3) Token-probability features (mean/min log-probability, perplexity); (4) Mean token-entropy.
+
+\textbf{Ablation:} A heatmap of AUROC over the (layer $\times$ token-position) grid is reported for each prompting strategy.
+
+\textbf{\textcolor{blue}{Failure analysis with improvement paths (expanded per feedback).}} For each classifier we manually inspect 30 misclassified examples (15 false positives, 15 false negatives) to identify systematic error patterns: borderline answers, multi-fact questions, model overconfidence, ambiguous phrasing. \emph{Beyond cataloguing errors}, for each dominant pattern we propose and, where time permits, prototype a concrete remedy: e.g. if exact-match mislabelling dominates we test a semantic-similarity relabelling; if a single layer carries most signal we test concatenating the top-$k$ layers; if probes overfit GPT-3.5 artefacts we test training on a model-generated (Mistral-self) hallucination subset. The report will state which remedies were tried, which helped, and which are left as future work.
+
+\subsection*{3.8 Timeline \textcolor{blue}{(re-baselined to actual start, with resource-contention buffers added per feedback)}}
+\emph{Note: the original timeline assumed a May 11 start. Work begins later than planned, so the schedule below is compressed to the real calendar and protects a complete core result first, adding optional layers only once the core is solid.}
+
+\begin{center}
+\begin{tabular}{@{}p{3.4cm}p{10.6cm}@{}}
+\toprule
+\textbf{Dates} & \textbf{Milestones / Deliverables} \\
+\midrule
+Phase 1 (now -- May 29) & Environment + repo setup; download HaluEval-QA; exact-match labelling and data pipeline; verify Mistral-7B loads on T4; implement and unit-test hidden-state extraction for all (layer, token-position) pairs. \\
+Phase 2 (May 30 -- Jun 2) & Full zero-shot inference (3\,000 ex.) with cached activations; train/evaluate all probes (LR, SVM, MLP); first ablation heatmap; output-space baselines (log-prob, entropy). \textbf{This phase alone yields a complete, submittable core result.} \\
+Phase 3 (Jun 3 -- Jun 5) & Optional layers, added only if Phase 2 is clean: CoT + factuality-aware prompts (re-extract, re-probe); TriviaQA OOD evaluation; SelfCheckGPT baseline if time permits. \\
+Phase 4 (Jun 6 -- Jun 7) & Failure analysis (60 ex.) + improvement prototypes; finalise report and figures; clean code + README; upload to SUCourse by Jun 7, 23:59. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\textbf{\textcolor{blue}{Resource-contention buffer.}} Free T4/P100 availability on hosted notebooks degrades at peak hours. We mitigate by (i) caching all extracted activations to disk so inference is run \emph{once} and never repeated, (ii) running long extraction jobs off-peak, and (iii) keeping the Llama-3.2-3B fallback ready so a quota cutoff never blocks the core result. Development uses Colab Pro for speed, but every artefact is verified to run on a free T4 for reproducibility by the grader.
+
+\subsection*{3.9 Risks and Contingency Plan}
+\begin{enumerate}
+\item \textbf{GPU quota / contention:} Fall back to Llama-3.2-3B or Phi-3-mini-3.8B; reduce subset to 1\,000 samples. Activations are cached so extraction never reruns.
+\item \textbf{No discriminative signal found:} A valid negative result. We report it with full ablations and analyse whether output-space baselines outperform probes, turning the finding into a meaningful comparative study.
+\item \textbf{Label noise in HaluEval:} Exclude samples where exact-match disagrees with a string-overlap heuristic (token F1 $<$ 0.3); report on the clean subset with a note.
+\end{enumerate}
+
+\subsection*{3.10 Compute Resources}
+Development on Colab Pro for iteration speed; \textbf{all deliverables verified reproducible on a free Kaggle/Colab T4}. Google Colab free tier as backup and for probe training (classifiers are CPU-trainable in minutes). No paid APIs. All models loaded from HuggingFace Hub under open licences. Estimated GPU budget: $\sim$6 hours for 3\,000 examples $\times$ 3 prompting strategies on Mistral-7B.
+
+\subsection*{3.11 Expected Outcomes}
+By June 7 we expect: (1) a reproducible Colab/Kaggle notebook and GitHub repository implementing the full pipeline; (2) a final report with ablation heatmaps across layers, token positions, and prompting strategies, baseline comparisons, TriviaQA generalisation, and a failure analysis with improvement prototypes; (3) a short demo running the probe on a new question. The key finding will either confirm that prompting strategy measurably shifts the internal hallucination signal or document a well-controlled negative result that the signal is prompt-invariant---both informative.
+
+\section*{Section 4 --- References}
+\begin{enumerate}[label={[\arabic*]}]
+\item A. Azaria and T. Mitchell. The Internal State of an LLM Knows When It's Lying. \emph{Findings of EMNLP}, 2023. [SAPLMA]. \url{https://aclanthology.org/2023.findings-emnlp.68/}
+\item J. Kossen et al. Semantic Entropy Probes: Robust and Cheap Hallucination Detection in LLMs. arXiv:2406.15927, 2024. \url{https://arxiv.org/abs/2406.15927}
+\item H. Orgad et al. LLMs Know More Than They Show: On the Intrinsic Representation of LLM Hallucinations. arXiv:2410.02707, 2025. \url{https://arxiv.org/abs/2410.02707}
+\item J. Li et al. HaluEval: A Large-Scale Hallucination Evaluation Benchmark for LLMs. \emph{EMNLP}, 2023. \url{https://aclanthology.org/2023.emnlp-main.397/}
+\item M. Joshi et al. TriviaQA: A Large Scale Distantly Supervised Challenge Dataset for Reading Comprehension. \emph{ACL}, 2017. \url{https://aclanthology.org/P17-1147/}
+\item P. Manakul et al. SelfCheckGPT: Zero-Resource Black-Box Hallucination Detection. \emph{EMNLP}, 2023. \url{https://aclanthology.org/2023.emnlp-main.557/}
+\end{enumerate}
+
+\end{document}
